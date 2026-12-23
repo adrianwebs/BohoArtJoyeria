@@ -70,6 +70,7 @@ export interface Order {
   status: OrderStatus;
   paymentMethod: string;
   paypalOrderId?: string | null;
+  stripeSessionId?: string | null;
   trackingNumber?: string | null;
   notes?: string | null;
   createdAt: string;
