@@ -309,7 +309,7 @@ export default function CartPage() {
             <div className="pt-2 border-t border-boho-sand-200 space-y-2 text-[11px] text-boho-charcoal-muted">
               <div className="flex items-center space-x-2">
                 <ShieldCheck className="w-4 h-4 text-boho-sage shrink-0" />
-                <span>Pago protegido con certificado SSL y PayPal</span>
+                <span>Pago protegido con certificado SSL</span>
               </div>
               <div className="flex items-center space-x-2">
                 <Sparkles className="w-4 h-4 text-boho-gold shrink-0" />

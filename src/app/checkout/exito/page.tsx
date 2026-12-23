@@ -2,6 +2,8 @@ import React from 'react';
 import Link from 'next/link';
 import { CheckCircle2, Package, ArrowRight, Heart, Sparkles, Mail, Smartphone } from 'lucide-react';
 import { storeService } from '@/lib/storeService';
+import { syncStripeOrder } from '@/lib/stripe';
+import ClearCart from './ClearCart';
 import { formatPrice, paypalMeLink, PAYPAL_ME_RE } from '@/lib/utils';
 
 interface SuccessPageProps {
@@ -12,8 +14,42 @@ export const dynamic = 'force-dynamic';
 
 export default async function OrderSuccessPage({ searchParams }: SuccessPageProps) {
   const params = await searchParams;
-  const orderNumber = typeof params.orderNumber === 'string' ? params.orderNumber : 'BH-2026-NUEVO';
-  const email = typeof params.email === 'string' ? params.email : 'tu correo';
+
+  // Vuelta de Stripe: ?pedido=<UUID>. El id no se puede adivinar, así que basta para mostrar el pedido.
+  const cardId = typeof params.pedido === 'string' && /^[0-9a-f-]{36}$/i.test(params.pedido) ? params.pedido : null;
+  let cardOrder = cardId ? await storeService.getOrderById(cardId) : null;
+  if (cardOrder?.paymentMethod !== 'STRIPE') cardOrder = null;
+  if (cardOrder?.status === 'PENDING') {
+    // El webhook puede llegar después que el cliente: se consulta directamente a Stripe.
+    await syncStripeOrder(cardOrder).catch((e) => console.error('Stripe: no se pudo consultar el pago', e));
+    cardOrder = await storeService.getOrderById(cardOrder.id);
+  }
+  if (cardId && (!cardOrder || cardOrder.status === 'PENDING' || cardOrder.status === 'CANCELLED')) {
+    const waiting = cardOrder?.status === 'PENDING';
+    return (
+      <div className="bg-boho-linen min-h-[80vh] flex items-center justify-center py-16 px-4">
+        <div className="max-w-xl w-full bg-white p-8 sm:p-12 rounded-3xl border border-boho-sand-200 shadow-card text-center space-y-5">
+          <h1 className="font-serif-boho text-2xl font-bold text-boho-charcoal">
+            {waiting ? 'Estamos confirmando tu pago' : 'El pago no se ha completado'}
+          </h1>
+          <p className="text-sm text-boho-charcoal-muted">
+            {waiting
+              ? `Recarga esta página en unos segundos. Te enviaremos un email en cuanto se confirme el pedido ${cardOrder!.orderNumber}.`
+              : 'No hemos podido confirmar este pedido. Si ves un cargo en tu tarjeta, escríbenos y lo resolvemos.'}
+          </p>
+          <a
+            href={waiting ? `/checkout/exito?pedido=${cardId}` : '/carrito'}
+            className="inline-flex items-center justify-center px-8 py-3.5 bg-boho-terracotta text-white rounded-full font-bold text-xs hover:bg-boho-terracotta-600 transition-colors shadow-md"
+          >
+            {waiting ? 'Comprobar de nuevo' : 'Volver a la cesta'}
+          </a>
+        </div>
+      </div>
+    );
+  }
+
+  const orderNumber = cardOrder?.orderNumber ?? (typeof params.orderNumber === 'string' ? params.orderNumber : 'BH-2026-NUEVO');
+  const email = cardOrder?.customerEmail ?? (typeof params.email === 'string' ? params.email : 'tu correo');
 
   // Manual-payment orders wait for the money. Amount and payment details are only shown when the email matches the order.
   const order = typeof params.orderNumber === 'string' ? await storeService.getOrderById(params.orderNumber) : null;
@@ -30,6 +66,7 @@ export default async function OrderSuccessPage({ searchParams }: SuccessPageProp
 
   return (
     <div className="bg-boho-linen min-h-[80vh] flex items-center justify-center py-16 px-4">
+      {cardOrder && <ClearCart />}
       <div className="max-w-xl w-full bg-white p-8 sm:p-12 rounded-3xl border border-boho-sand-200 shadow-card text-center space-y-6">
         
         {/* Success Icon */}

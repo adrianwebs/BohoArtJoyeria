@@ -5,6 +5,9 @@ export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
 }
 
+/** sessionStorage: id del pedido con tarjeta en curso, para liberar su stock si el cliente vuelve sin pagar. */
+export const STRIPE_ORDER_KEY = 'bohoart_stripe_order';
+
 export function formatPrice(price: number | string): string {
   const numeric = typeof price === 'string' ? parseFloat(price) : price;
   return new Intl.NumberFormat('es-ES', {

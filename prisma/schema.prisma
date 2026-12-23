@@ -78,6 +78,7 @@ model Order {
   status          String      @default("PENDING") // "PENDING" | "PAID" | "PROCESSING" | "SHIPPED" | "DELIVERED" | "CANCELLED"
   paymentMethod   String      @default("PAYPAL")
   paypalOrderId   String?
+  stripeSessionId String?
   trackingNumber  String?
   notes           String?     @db.NVarChar(Max)
   createdAt       DateTime    @default(now())

@@ -4,9 +4,9 @@ import React, { useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import Image from 'next/image';
 import Link from 'next/link';
-import { ShieldCheck, Truck, ArrowLeft, Lock, Sparkles, CheckCircle2, Tag, X, AlertCircle } from 'lucide-react';
+import { ShieldCheck, Truck, ArrowLeft, Lock, Sparkles, CheckCircle2, Tag, X, AlertCircle, CreditCard } from 'lucide-react';
 import { useCart, cartLineKey, cartUnitPrice } from '@/lib/cartContext';
-import { formatPrice } from '@/lib/utils';
+import { formatPrice, STRIPE_ORDER_KEY } from '@/lib/utils';
 import { useCartTracking } from '@/lib/useCartTracking';
 
 export default function CheckoutPage() {
@@ -22,10 +22,11 @@ export default function CheckoutPage() {
   const [postalCode, setPostalCode] = useState('');
   const [province, setProvince] = useState('');
   const [notes, setNotes] = useState('');
-  const [paymentMethod, setPaymentMethod] = useState<'PAYPAL_ME' | 'BIZUM'>('PAYPAL_ME');
+  const [paymentMethod, setPaymentMethod] = useState<'STRIPE' | 'PAYPAL_ME' | 'BIZUM'>('PAYPAL_ME');
   const [isProcessing, setIsProcessing] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [payConfig, setPayConfig] = useState<{
+    stripeEnabled: boolean;
     paypalMeUrl: string | null;
     bizumPhone: string | null;
     freeShippingThreshold: number;
@@ -43,9 +44,49 @@ export default function CheckoutPage() {
       .then((r) => r.json())
       .then((c) => {
         setPayConfig(c);
-        setPaymentMethod(c.paypalMeUrl ? 'PAYPAL_ME' : 'BIZUM');
+        setPaymentMethod(c.stripeEnabled ? 'STRIPE' : c.paypalMeUrl ? 'PAYPAL_ME' : 'BIZUM');
       })
       .catch(() => setErrorMsg('No se pudo cargar la configuración de pago. Recarga la página.'));
+  }, []);
+
+  // Si el cliente vuelve de Stripe sin pagar (enlace «volver» o botón atrás), se libera el stock que tenía reservado.
+  // Devuelve true si resulta que el pedido ya estaba pagado.
+  const releaseCardOrder = async (): Promise<boolean> => {
+    const orderId = sessionStorage.getItem(STRIPE_ORDER_KEY) || new URLSearchParams(window.location.search).get('cancelado');
+    if (!orderId) return false;
+    try {
+      const res = await fetch('/api/payments/stripe/cancel', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ orderId }),
+      });
+      if (res.status >= 500) return false; // se reintenta al volver a pagar; si no, caduca a los 30 minutos
+      sessionStorage.removeItem(STRIPE_ORDER_KEY);
+      const data = await res.json().catch(() => ({}));
+      if (data.paid) {
+        router.replace(`/checkout/exito?pedido=${orderId}`);
+        return true;
+      }
+      if (res.ok) {
+        setErrorMsg('No se ha completado el pago con tarjeta. Tu cesta sigue aquí: inténtalo de nuevo o elige otro método.');
+      }
+    } catch {
+      // Sin conexión: igual que con un error del servidor.
+    }
+    return false;
+  };
+
+  useEffect(() => {
+    void releaseCardOrder();
+    // El navegador puede restaurar la página tal como estaba («Redirigiendo...») al pulsar atrás.
+    const onPageShow = (e: PageTransitionEvent) => {
+      if (!e.persisted) return;
+      setIsProcessing(false);
+      void releaseCardOrder();
+    };
+    window.addEventListener('pageshow', onPageShow);
+    return () => window.removeEventListener('pageshow', onPageShow);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const freeShippingThreshold = payConfig?.freeShippingThreshold ?? 40.0;
@@ -128,9 +169,26 @@ export default function CheckoutPage() {
     return data;
   };
 
+  // Tarjeta: el servidor crea el pedido y el cliente paga en la página de Stripe. La cesta se vacía al confirmarse.
+  const handleCardOrder = async () => {
+    setIsProcessing(true);
+    setErrorMsg('');
+    try {
+      if (sessionStorage.getItem(STRIPE_ORDER_KEY) && (await releaseCardOrder())) return;
+      setErrorMsg('');
+      const data = await postJson('/api/payments/stripe/create', payloadRef.current);
+      sessionStorage.setItem(STRIPE_ORDER_KEY, data.orderId);
+      window.location.assign(data.url);
+    } catch (err: any) {
+      setErrorMsg(err.message);
+      setIsProcessing(false);
+    }
+  };
+
   // Manual payments (PayPal.Me / Bizum): the order is created as PENDING; the shop confirms it once the money arrives.
   const handleManualOrder = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (paymentMethod === 'STRIPE') return handleCardOrder();
     setIsProcessing(true);
     setErrorMsg('');
     try {
@@ -311,13 +369,40 @@ export default function CheckoutPage() {
                 </div>
               </div>
 
-              {!payConfig?.bizumPhone && !payConfig?.paypalMeUrl && (
+              {!payConfig?.stripeEnabled && !payConfig?.bizumPhone && !payConfig?.paypalMeUrl && (
                 <div className="p-4 bg-amber-50 text-amber-800 text-xs rounded-2xl border border-amber-200">
                   Los métodos de pago están en mantenimiento. Por favor, inténtalo más tarde o escríbenos a nuestro contacto.
                 </div>
               )}
 
               <div className="space-y-3">
+                {payConfig?.stripeEnabled && (
+                  <label
+                    className={`flex items-center justify-between p-4 rounded-2xl border-2 cursor-pointer transition-all ${
+                      paymentMethod === 'STRIPE'
+                        ? 'border-boho-terracotta bg-boho-sand-50/80 shadow-soft'
+                        : 'border-boho-sand-300 hover:border-boho-sand-400 bg-white'
+                    }`}
+                  >
+                    <div className="flex items-center space-x-3">
+                      <input
+                        type="radio"
+                        name="paymentMethod"
+                        checked={paymentMethod === 'STRIPE'}
+                        onChange={() => setPaymentMethod('STRIPE')}
+                        className="text-boho-terracotta focus:ring-boho-terracotta"
+                      />
+                      <div>
+                        <span className="font-bold text-xs text-boho-charcoal block">Tarjeta</span>
+                        <span className="text-[11px] text-boho-charcoal-muted">
+                          Paga con tarjeta en la página segura de Stripe. Confirmación inmediata.
+                        </span>
+                      </div>
+                    </div>
+                    <CreditCard className="w-5 h-5 text-boho-terracotta" aria-hidden="true" />
+                  </label>
+                )}
+
                 {payConfig?.paypalMeUrl && (
                   <label
                     onClick={() => setPaymentMethod('PAYPAL_ME')}
@@ -336,9 +421,9 @@ export default function CheckoutPage() {
                         className="text-boho-terracotta focus:ring-boho-terracotta"
                       />
                       <div>
-                        <span className="font-bold text-xs text-boho-charcoal block">PayPal / Tarjeta</span>
+                        <span className="font-bold text-xs text-boho-charcoal block">{payConfig.stripeEnabled ? 'PayPal' : 'PayPal / Tarjeta'}</span>
                         <span className="text-[11px] text-boho-charcoal-muted">
-                          Pago directo y seguro mediante PayPal.Me (con saldo PayPal o tarjeta)
+                          Pago directo y seguro mediante PayPal.Me{payConfig.stripeEnabled ? '' : ' (con saldo PayPal o tarjeta)'}
                         </span>
                       </div>
                     </div>
@@ -380,14 +465,18 @@ export default function CheckoutPage() {
               </div>
 
               <div className="pt-4">
-                {((paymentMethod === 'BIZUM' && payConfig?.bizumPhone) || (paymentMethod === 'PAYPAL_ME' && payConfig?.paypalMeUrl)) && (
+                {((paymentMethod === 'STRIPE' && payConfig?.stripeEnabled) || (paymentMethod === 'BIZUM' && payConfig?.bizumPhone) || (paymentMethod === 'PAYPAL_ME' && payConfig?.paypalMeUrl)) && (
                   <button
                     type="submit"
                     disabled={isProcessing}
                     className="w-full py-4 px-6 bg-boho-terracotta hover:bg-boho-terracotta-600 text-white rounded-full font-bold text-sm shadow-md flex items-center justify-center space-x-2 transition-all disabled:opacity-50"
                   >
                     <span>
-                      {isProcessing
+                      {paymentMethod === 'STRIPE'
+                        ? isProcessing
+                          ? 'Redirigiendo al pago seguro...'
+                          : `Pagar ${formatPrice(totalAmount)} con tarjeta`
+                        : isProcessing
                         ? 'Creando pedido...'
                         : `Hacer pedido (${formatPrice(totalAmount)}) y pagar por ${paymentMethod === 'BIZUM' ? 'Bizum' : 'PayPal'}`}
                     </span>
