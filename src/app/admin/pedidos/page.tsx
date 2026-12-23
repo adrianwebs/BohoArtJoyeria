@@ -185,7 +185,7 @@ export default function AdminOrdersPage() {
                         ? 'text-[#067a88] bg-[#e6f7f9] border-[#0aa5b7]/30'
                         : 'text-[#003087] bg-blue-50 border-blue-100'
                     }`}>
-                      {order.paymentMethod === 'PAYPAL_ME' ? 'PAYPAL' : order.paymentMethod}
+                      {order.paymentMethod === 'PAYPAL_ME' ? 'PAYPAL' : order.paymentMethod === 'STRIPE' ? 'TARJETA' : order.paymentMethod}
                     </span>
                   </td>
 
@@ -282,6 +282,11 @@ export default function AdminOrdersPage() {
               {(selectedOrder.paymentMethod === 'BIZUM' || selectedOrder.paymentMethod === 'PAYPAL_ME') && selectedOrder.status === 'PENDING' && (
                 <p className="text-[11px] text-amber-700 font-medium">
                   Pago manual ({selectedOrder.paymentMethod === 'BIZUM' ? 'Bizum' : 'PayPal'}): cuando veas {formatPrice(selectedOrder.totalAmount)} con concepto/nota {selectedOrder.orderNumber}, márcalo como PAID (se avisa al cliente por email).
+                </p>
+              )}
+              {selectedOrder.paymentMethod === 'STRIPE' && selectedOrder.status === 'PENDING' && (
+                <p className="text-[11px] text-amber-700 font-medium">
+                  Pago con tarjeta en curso: pasará a PAID cuando Stripe lo confirme, o a CANCELLED a los 30 minutos si no se paga. No lo prepares todavía.
                 </p>
               )}
               {actionError && <p role="alert" className="text-[11px] text-red-600 font-semibold">{actionError}</p>}

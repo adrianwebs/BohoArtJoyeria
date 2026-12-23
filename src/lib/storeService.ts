@@ -177,6 +177,20 @@ async function ratingsByProduct(ids: string[]): Promise<Map<string, { avg: numbe
   return map;
 }
 
+async function restockItems(
+  tx: Prisma.TransactionClient,
+  items: { productId: string; variantId: string | null; quantity: number }[]
+) {
+  for (const i of items) {
+    if (i.variantId) {
+      await tx.productVariant.update({ where: { id: i.variantId }, data: { stock: { increment: i.quantity } } });
+      await syncProductStock(tx, i.productId);
+    } else {
+      await tx.product.update({ where: { id: i.productId }, data: { stock: { increment: i.quantity } } });
+    }
+  }
+}
+
 function mapOrder(
   o: Prisma.OrderGetPayload<{ include: { items: true } }>
 ): Order {
@@ -197,6 +211,7 @@ function mapOrder(
     status: o.status as OrderStatus,
     paymentMethod: o.paymentMethod,
     paypalOrderId: o.paypalOrderId,
+    stripeSessionId: o.stripeSessionId,
     trackingNumber: o.trackingNumber,
     notes: o.notes,
     createdAt: o.createdAt.toISOString(),
@@ -893,7 +908,8 @@ export const storeService = {
           include: { items: true },
         });
       });
-      await markCartOrdered(data.customerEmail);
+      // Con tarjeta, la cesta se da por comprada cuando Stripe confirma el pago (ver lib/stripe.ts).
+      if (data.paymentMethod !== 'STRIPE') await markCartOrdered(data.customerEmail);
       return mapOrder(created);
     } catch (err) {
       if (err instanceof StoreError) throw err;
@@ -918,19 +934,62 @@ export const storeService = {
         data: { status, ...(trackingNumber ? { trackingNumber } : {}) },
         include: { items: true },
       });
-      if (restock) {
-        for (const i of existing.items) {
-          if (i.variantId) {
-            await tx.productVariant.update({ where: { id: i.variantId }, data: { stock: { increment: i.quantity } } });
-            await syncProductStock(tx, i.productId);
-          } else {
-            await tx.product.update({ where: { id: i.productId }, data: { stock: { increment: i.quantity } } });
-          }
-        }
-      }
+      if (restock) await restockItems(tx, existing.items);
       return updated;
     });
     return mapOrder(o);
+  },
+
+  // --- PAGO CON TARJETA (Stripe) ---
+  async setStripeSession(id: string, stripeSessionId: string): Promise<void> {
+    await prisma.order.update({ where: { id }, data: { stripeSessionId } });
+  },
+
+  /** PENDING -> PAID de forma atómica. Devuelve el pedido solo a quien hace el cambio; null si ya no estaba pendiente. */
+  async markStripeOrderPaid(id: string): Promise<Order | null> {
+    const { count } = await prisma.order.updateMany({
+      where: { id, paymentMethod: 'STRIPE', status: 'PENDING' },
+      data: { status: 'PAID' },
+    });
+    return count === 1 ? this.getOrderById(id) : null;
+  },
+
+  /** Cancela un pedido con tarjeta sin pagar y devuelve stock y uso del cupón. No hace nada si ya no está pendiente. */
+  async cancelUnpaidStripeOrder(id: string): Promise<boolean> {
+    return prisma.$transaction(async (tx) => {
+      const { count } = await tx.order.updateMany({
+        where: { id, paymentMethod: 'STRIPE', status: 'PENDING' },
+        data: { status: 'CANCELLED' },
+      });
+      if (count === 0) return false;
+      const order = await tx.order.findUniqueOrThrow({ where: { id }, include: { items: true } });
+      await restockItems(tx, order.items);
+      if (order.couponCode) {
+        await tx.coupon.updateMany({
+          where: { code: order.couponCode, usedCount: { gt: 0 } },
+          data: { usedCount: { decrement: 1 } },
+        });
+      }
+      return true;
+    });
+  },
+
+  async getStaleStripeOrders(before: Date): Promise<Order[]> {
+    const rows = await prisma.order.findMany({
+      where: { paymentMethod: 'STRIPE', status: 'PENDING', createdAt: { lt: before } },
+      include: { items: true },
+      orderBy: { createdAt: 'asc' },
+      take: 5,
+    });
+    return rows.map(mapOrder);
+  },
+
+  /** Añade una nota interna al pedido; false si ya la tenía. */
+  async addOrderNoteOnce(id: string, note: string): Promise<boolean> {
+    const o = await prisma.order.findUnique({ where: { id }, select: { notes: true } });
+    if (!o || o.notes?.includes(note)) return false;
+    await prisma.order.update({ where: { id }, data: { notes: o.notes ? `${o.notes} | ${note}` : note } });
+    return true;
   },
 
   // --- REVIEWS ---

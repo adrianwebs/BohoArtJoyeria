@@ -57,6 +57,7 @@ export async function middleware(request: NextRequest) {
     pathname.startsWith('/api/settings') ||
     pathname.startsWith('/api/my-ip') ||
     pathname.startsWith('/api/payments/redsys') || // webhook de Redsys: debe llegar aunque haya mantenimiento
+    pathname === '/api/payments/stripe/webhook' || // webhook de Stripe: igual que Redsys
     pathname.startsWith('/api/cron') ||
     pathname.startsWith('/admin') ||
     pathname.startsWith('/login') ||

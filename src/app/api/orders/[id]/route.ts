@@ -3,6 +3,7 @@ import { storeService } from '@/lib/storeService';
 import { requireAdmin } from '@/lib/auth';
 import { apiError } from '@/lib/apiError';
 import { sendOrderPaidEmail, sendOrderShippedEmail } from '@/lib/mailer';
+import { abandonStripeOrder } from '@/lib/stripe';
 
 export const dynamic = 'force-dynamic';
 
@@ -43,6 +44,16 @@ export async function PUT(
     }
 
     const before = await storeService.getOrderById(id);
+    // Cancelar un pago con tarjeta en curso: primero se cierra en Stripe para que no se pueda cobrar después.
+    if (before?.paymentMethod === 'STRIPE' && before.status === 'PENDING' && body.status === 'CANCELLED' && before.stripeSessionId) {
+      await abandonStripeOrder(before);
+      const current = await storeService.getOrderById(id);
+      if (current?.status === 'CANCELLED') return NextResponse.json(current);
+      return NextResponse.json(
+        { error: 'No se ha cancelado: el cliente ya ha pagado o el pago está en curso. Recarga la lista de pedidos.' },
+        { status: 409 }
+      );
+    }
     const updated = await storeService.updateOrderStatus(id, body.status, body.trackingNumber);
     if (!updated) {
       return NextResponse.json({ error: 'Pedido no encontrado' }, { status: 404 });
